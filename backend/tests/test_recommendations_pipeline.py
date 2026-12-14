@@ -683,3 +683,88 @@ async def test_quality_filters_in_pipeline():
         assert "repo updated" in rec.one_line_reason and "days ago" in rec.one_line_reason
 
 
+@pytest.mark.asyncio
+async def test_core_rate_limit_in_get_repo_details_degrades_gracefully():
+    """
+    When GitHub CORE rate limit is reached during get_repo_details,
+    get_recommended_issues must degrade gracefully (set rate_limit_notice
+    and return viable recommendations) instead of raising HTTP 429.
+    """
+    from app.routers.recommendations import get_recommended_issues
+    from app.services.github import GitHubRateLimitError
+    from app.auth.dependencies import AuthenticatedUser
+    from mergewise_features.schemas import UserSkillProfile, ResourceRateLimit
+
+    candidate = {
+        "id": 1001,
+        "number": 101,
+        "title": "Fix async retry handling",
+        "body": "Detailed reproduction steps and expected behavior for Python client.",
+        "state": "open",
+        "url": "https://api.github.com/repos/org/cool-repo/issues/101",
+        "html_url": "https://github.com/org/cool-repo/issues/101",
+        "repository_url": "https://api.github.com/repos/org/cool-repo",
+        "labels": [{"name": "good first issue"}],
+    }
+    mock_user = AuthenticatedUser(
+        user_id="user_test_core_limit",
+        claims={"sub": "user_test_core_limit", "username": "coredev"},
+    )
+    mock_profile = UserSkillProfile(
+        username="coredev",
+        primary_languages={"Python": 1.0},
+    )
+
+    with patch("app.routers.recommendations.GitHubClient") as MockClientClass, \
+         patch("app.routers.recommendations.build_user_profile", new_callable=AsyncMock) as mock_build_profile:
+
+        mock_instance = MockClientClass.return_value
+        mock_instance.search_single_query = AsyncMock(return_value=[candidate])
+        mock_instance.get_issue_comments = AsyncMock(return_value=[])
+        mock_instance.get_issue_timeline = AsyncMock(return_value=[])
+        mock_instance.get_repo_details = AsyncMock(
+            side_effect=GitHubRateLimitError(resource="core", reset_epoch=1730000000, remaining=0)
+        )
+        mock_instance.get_repo_manifest_frameworks = AsyncMock(return_value=[])
+        mock_instance.rate_limits = {
+            "search": ResourceRateLimit(resource="search", remaining=28, limit=30, is_limited=False),
+            "core": ResourceRateLimit(resource="core", remaining=0, limit=60, is_limited=True),
+        }
+        mock_build_profile.return_value = mock_profile
+
+        response = await get_recommended_issues(user=mock_user, refresh=True)
+
+        assert len(response.recommendations) == 1
+        assert response.pipeline_stats.api_errors >= 1
+        assert response.pipeline_stats.rate_limit_notice is not None
+        assert "CORE" in response.pipeline_stats.rate_limit_notice.upper()
+        assert response.pipeline_stats.core_rate_limit is not None
+        assert response.pipeline_stats.core_rate_limit.is_limited is True
+
+
+@pytest.mark.asyncio
+async def test_get_file_content_caches_404_misses():
+    """
+    404 responses from get_file_content must be cached so repeated profile builds
+    do not repeatedly burn GitHub Core quota on missing manifest files.
+    """
+    from app.services.github import GitHubClient, _CACHE
+    import httpx
+
+    _CACHE.clear()
+    client = GitHubClient(token="fake-token")
+    req = httpx.Request("GET", "https://api.github.com/repos/org/repo/contents/Cargo.toml")
+    resp_404 = httpx.Response(404, request=req)
+
+    with patch.object(client, "get", new_callable=AsyncMock) as mock_get:
+        mock_get.side_effect = httpx.HTTPStatusError("Not Found", request=req, response=resp_404)
+
+        first = await client.get_file_content("org/repo", "Cargo.toml")
+        second = await client.get_file_content("org/repo", "Cargo.toml")
+
+        assert first is None
+        assert second is None
+        assert mock_get.call_count == 1
+
+
+

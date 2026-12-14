@@ -215,13 +215,21 @@ class GitHubClient:
         return await self.get(url, params=params, ttl_seconds=1800, force_refresh=force_refresh)
 
     async def get_file_content(self, repo_full_name: str, path: str) -> Optional[str]:
-        """Fetches manifest content (cached for 2 hours)."""
+        """Fetches manifest content (cached for 2 hours, including 404 misses)."""
+        missing_key = f"missing_file:{repo_full_name}:{path}"
+        if self._get_cache(missing_key):
+            return None
+
         url = f"https://api.github.com/repos/{repo_full_name}/contents/{path}"
         try:
             data = await self.get(url, ttl_seconds=7200)
             if isinstance(data, dict) and "content" in data:
                 import base64
                 return base64.b64decode(data["content"]).decode("utf-8", errors="ignore")
+        except httpx.HTTPStatusError as hse:
+            if hse.response.status_code == 404:
+                self._set_cache(missing_key, True, ttl_seconds=7200)
+            return None
         except Exception:
             return None
 

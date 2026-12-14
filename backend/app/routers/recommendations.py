@@ -507,7 +507,17 @@ async def get_recommended_issues(
         repo_full_name = f"{repo_parts[-2]}/{repo_parts[-1]}" if len(repo_parts) >= 2 else "repo"
 
         # Fetch real repository metadata (cached 30 min) for stars and push recency
-        repo_details = await client.get_repo_details(repo_full_name)
+        repo_details = None
+        try:
+            repo_details = await client.get_repo_details(repo_full_name)
+        except GitHubRateLimitError as rle:
+            logger.warning(f"Core rate limit while fetching repo details for {repo_full_name}: {rle.detail}")
+            if len(viable_metadata_list) < 5:
+                stats.rate_limit_notice = str(rle.detail)
+            stats.api_errors += 1
+        except Exception as e:
+            logger.warning(f"Could not fetch repo details for {repo_full_name}: {e}")
+            stats.api_errors += 1
         stars = 0
         open_issues_count = 0
         repo_topics: List[str] = []
@@ -587,10 +597,11 @@ async def get_recommended_issues(
             logger.warning(f"Could not log shown recommendations for user {user.user_id}: {e}")
 
     # RULE A: Clear rate limit notice and ensure is_limited=False when search remaining > 0
+    stats.core_rate_limit = client.rate_limits["core"]
     if client.rate_limits["search"].remaining > 0:
         client.rate_limits["search"].is_limited = False
         stats.search_rate_limit = client.rate_limits["search"]
-        if len(ranked_recommendations) >= 5 or len(viable_metadata_list) > 0:
+        if (len(ranked_recommendations) >= 5 or len(viable_metadata_list) > 0) and not client.rate_limits["core"].is_limited:
             stats.rate_limit_notice = None
 
     # RULE 4: If empty due to rate limiting or partial run, fallback to last good results

@@ -348,13 +348,15 @@ export default function HomePage() {
         )}
 
         {/* GitHub Rate Limit Warning Banner */}
-        {(stats?.rate_limit_notice || stats?.search_rate_limit?.is_limited) && (
+        {(stats?.rate_limit_notice || stats?.search_rate_limit?.is_limited || stats?.core_rate_limit?.is_limited) && (
           <div className="Flash Flash--warning" style={{ marginBottom: "16px" }}>
             <AlertIcon size={16} />
             <div>
               <strong>GitHub Rate Limit Reached:</strong>{" "}
               {stats?.rate_limit_notice ||
-                `Search quota exhausted. Resets at ${stats?.search_rate_limit?.reset_time || "shortly"}.`}
+                (stats?.core_rate_limit?.is_limited
+                  ? `Core quota exhausted. Resets at ${stats?.core_rate_limit?.reset_time || "shortly"}.`
+                  : `Search quota exhausted. Resets at ${stats?.search_rate_limit?.reset_time || "shortly"}.`)}
               <div style={{ fontSize: "12px", color: "var(--color-fg-muted)", marginTop: "4px" }}>
                 Your footprint profile and cached recommendations are preserved.
               </div>
